@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/client";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import type { Space, Project } from "@/lib/types";
+import { TASK_STATUSES } from "@/lib/constants";
 
 type Member = { id: string; user_id: string; status: string; profiles?: { email?: string } | null };
 
@@ -13,6 +14,7 @@ export default function SpaceDetailPage() {
   const supabase = createClient();
   const [space, setSpace] = useState<Space | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [taskCounts, setTaskCounts] = useState<Record<string, Record<string, number>>>({});
   const [members, setMembers] = useState<Member[]>([]);
   const [loading, setLoading] = useState(true);
   const [accessState, setAccessState] = useState<"loading"|"ok"|"denied"|"pending">("loading");
@@ -38,7 +40,20 @@ export default function SpaceDetailPage() {
       supabase.from("space_members").select("id,user_id,status,profiles(email)").eq("space_id", id).order("created_at", { ascending: false }),
     ]);
     if (sp) { setSpace(sp as Space); setEditingSpaceName((sp as any).name); }
-    if (projs) setProjects(projs as Project[]);
+    if (projs) {
+      setProjects(projs as Project[]);
+      const ids = (projs as Project[]).map((p) => p.id);
+      const counts: Record<string, Record<string, number>> = {};
+      if (ids.length > 0) {
+        const { data: tsks } = await supabase.from("tasks").select("project_id,status").in("project_id", ids);
+        for (const id0 of ids) counts[id0] = {};
+        for (const t of (tsks || []) as { project_id: string; status: string }[]) {
+          counts[t.project_id] = counts[t.project_id] || {};
+          counts[t.project_id][t.status] = (counts[t.project_id][t.status] || 0) + 1;
+        }
+      }
+      setTaskCounts(counts);
+    }
     if (mems) setMembers(mems as any);
 
     let approved = false;
@@ -97,7 +112,7 @@ export default function SpaceDetailPage() {
     if (!user) return;
     const { error, data } = await supabase.from("projects").insert({ name: pName, description: pDesc || null, user_id: user.id, space_id: id }).select().single();
     if (error) setMsg("Erreur: " + error.message);
-    else { if (data) setProjects((prev) => [data as Project, ...prev]); setPName(""); setPDesc(""); setShowForm(false); }
+    else { if (data) { setProjects((prev) => [data as Project, ...prev]); setTaskCounts((prev) => ({ ...prev, [data.id]: {} })); } setPName(""); setPDesc(""); setShowForm(false); }
   };
 
   const saveProjectName = async (projectId: string) => {
@@ -112,9 +127,11 @@ export default function SpaceDetailPage() {
   const deleteProject = async (projectId: string) => {
     if (!confirm("Supprimer ce projet et ses tâches ?")) return;
     const prev = projects;
+    const prevCounts = taskCounts;
     setProjects((ps) => ps.filter((p) => p.id !== projectId));
+    setTaskCounts((c) => { const n = { ...c }; delete n[projectId]; return n; });
     const { error } = await supabase.from("projects").delete().eq("id", projectId);
-    if (error) { setProjects(prev); setMsg("Erreur: " + error.message); }
+    if (error) { setProjects(prev); setTaskCounts(prevCounts); setMsg("Erreur: " + error.message); }
   };
 
   const transferCreator = async () => {
@@ -184,6 +201,13 @@ export default function SpaceDetailPage() {
               </div>
             )}
             {p.description && <p className="text-sm text-slate-600 dark:text-slate-300 mt-1 line-clamp-2">{p.description}</p>}
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {TASK_STATUSES.map((st) => (
+                <span key={st.value} className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${st.color}`}>
+                  {st.label} {taskCounts[p.id]?.[st.value] ?? 0}
+                </span>
+              ))}
+            </div>
             <div className="mt-3 flex gap-2">
               <Link href={`/dashboard/projects/${p.id}`} className="flex-1 text-center bg-slate-900 text-white text-sm py-2 rounded-lg hover:bg-slate-800">Ouvrir</Link>
               {(isOwner || p.user_id === currentUserId) && <button onClick={()=>deleteProject(p.id)} className="px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 dark:text-white rounded-lg hover:bg-red-50 hover:text-red-600">Suppr.</button>}
